@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>遠端雙人猜拳</title>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&display=swap" rel="stylesheet">
+<style>
+/* VOICE: playful arcade, two kids across a table, loud but tidy
+   IDEA: a two-sided game table — you on the left, rival on the right, VS in the middle
+   PICTURE: two big cartoon hands that flip to the thrown move, with a result stamp
+   COLOUR and TYPE: sunflower field, ink purple-black, tomato red for you, cobalt for rival; Noto Sans TC 900
+   LAYOUT: room bar, arena (the picture), three big throw buttons, round history */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffd23f,#191630);--panel:light-dark(#fff8df,#252046);--ink:light-dark(#1d1a2f,#f6f1ff);
+--mute:light-dark(#5d5670,#b3abcf);--me:#ff4d3d;--op:#2b59ff;--skin:light-dark(#ffe0bd,#f3cfa8);--line:light-dark(#1d1a2f,#0e0c1c);--ok:#14a05a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans TC",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(18px,3vw,40px) max(4vw,14px);max-width:1080px;margin:0 auto}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.05;margin:0;font-weight:900;text-wrap:balance}
+.top{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between}
+.pill{display:inline-flex;align-items:center;gap:8px;background:var(--panel);border:3px solid var(--line);border-radius:999px;padding:6px 14px;font-weight:700}
+.dot{width:10px;height:10px;border-radius:50%;background:#999}.dot.on{background:var(--ok)}
+button,input{font:inherit;color:inherit}
+.btn{min-height:44px;padding:8px 18px;border:3px solid var(--line);border-radius:14px;background:var(--panel);font-weight:900;cursor:pointer;box-shadow:0 4px 0 var(--line);transition:transform .08s}
+.btn:active{transform:translateY(3px);box-shadow:0 1px 0 var(--line)}
+.btn.pri{background:var(--me);color:#fff}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+:focus-visible{outline:3px solid var(--op);outline-offset:3px}
+input{min-height:44px;font-size:16px;padding:8px 12px;border:3px solid var(--line);border-radius:12px;background:var(--panel);width:100%}
+.card{background:var(--panel);border:3px solid var(--line);border-radius:22px;box-shadow:0 6px 0 var(--line)}
+/* lobby */
+#lobby{display:grid;gap:18px;max-width:520px;margin:28px auto 0;padding:24px}
+#lobby label{font-weight:700;display:block;margin-bottom:6px}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>input{flex:1 1 160px;width:auto}
+.or{text-align:center;color:var(--mute);font-weight:700}
+.note{color:var(--mute);font-size:14px;margin:0}
+/* arena */
+#arena{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:14px;align-items:stretch;margin-top:22px}
+.side{padding:16px;display:grid;gap:8px;justify-items:center;text-align:center;position:relative}
+.side.me{border-color:var(--me)}.side.op{border-color:var(--op)}
+.who{font-weight:900;font-size:20px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tag{font-size:13px;font-weight:700;color:#fff;border-radius:999px;padding:1px 10px}
+.me .tag{background:var(--me)}.op .tag{background:var(--op)}
+.hand{width:min(190px,100%);aspect-ratio:1}
+.hand svg{width:100%;height:100%;display:block}
+.op .hand svg{transform:scaleX(-1)}
+.hand.pop svg{animation:pop .45s ease-out}
+@keyframes pop{0%{transform:scale(.6) rotate(-12deg)}70%{transform:scale(1.08)}100%{transform:scale(1)}}
+.op .hand.pop svg{animation:popm .45s ease-out}
+@keyframes popm{0%{transform:scaleX(-1) scale(.6) rotate(12deg)}70%{transform:scaleX(-1) scale(1.08)}100%{transform:scaleX(-1)}}
+@media(prefers-reduced-motion:reduce){.hand.pop svg,.op .hand.pop svg{animation:none}}
+.hs{fill:var(--skin);stroke:var(--line);stroke-width:3.5;stroke-linejoin:round}
+.q{fill:var(--mute);font:900 54px "Noto Sans TC",sans-serif}
+.status{font-weight:700;color:var(--mute);min-height:1.55em}
+.score{font-size:clamp(34px,6vw,52px);font-weight:900;line-height:1}
+.vs{display:grid;place-items:center;font-weight:900;font-size:28px}
+.vs span{background:var(--ink);color:var(--bg);border-radius:50%;width:64px;height:64px;display:grid;place-items:center}
+#result{margin:18px 0 0;text-align:center;font-size:clamp(26px,4.4vw,38px);font-weight:900;min-height:1.3em}
+#result.w{color:var(--me)}#result.l{color:var(--op)}
+#picks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:16px}
+.pick{display:grid;justify-items:center;gap:2px;padding:10px 6px 12px;font-size:18px}
+.pick svg{width:64px;height:64px}
+.pick.sel{background:var(--me);color:#fff}
+#next{display:block;margin:16px auto 0}
+.meta{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:22px}
+.meta .card{padding:16px}
+h2{font-size:18px;margin:0 0 8px;font-weight:900}
+ol{margin:0;padding-left:1.4em;max-height:220px;overflow:auto}
+ol li{padding:2px 0}
+.w{color:var(--me)}.l{color:var(--op)}.d{color:var(--mute)}
+.hidden{display:none!important}
+@media(max-width:600px){#arena{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.vs{display:none}.side{padding:10px}.who{font-size:16px}.meta{grid-template-columns:minmax(0,1fr)}.pick svg{width:48px;height:48px}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <symbol id="h-rock" viewBox="0 0 100 100"><g class="hs">
+  <rect x="22" y="36" width="58" height="48" rx="18"/>
+  <circle cx="33" cy="38" r="11"/><circle cx="51" cy="34" r="11"/><circle cx="69" cy="38" r="11"/>
+  <path d="M22 66c-6-12 2-20 14-18h16c6 0 6 9 0 9H38"/></g></symbol>
+ <symbol id="h-paper" viewBox="0 0 100 100"><g class="hs">
+  <rect x="26" y="14" width="11" height="46" rx="5.5"/><rect x="39" y="8" width="11" height="50" rx="5.5"/>
+  <rect x="52" y="10" width="11" height="48" rx="5.5"/><rect x="65" y="18" width="10" height="40" rx="5"/>
+  <rect x="8" y="52" width="28" height="11" rx="5.5" transform="rotate(-32 22 57)"/>
+  <rect x="24" y="46" width="54" height="42" rx="16"/></g></symbol>
+ <symbol id="h-scissors" viewBox="0 0 100 100"><g class="hs">
+  <rect x="30" y="8" width="12" height="52" rx="6" transform="rotate(-16 36 58)"/>
+  <rect x="52" y="8" width="12" height="52" rx="6" transform="rotate(16 58 58)"/>
+  <rect x="24" y="48" width="56" height="40" rx="16"/>
+  <circle cx="62" cy="50" r="9"/><circle cx="74" cy="54" r="8"/>
+  <path d="M24 72c-6-12 2-20 14-18h14c6 0 6 9 0 9H38"/></g></symbol>
+ <symbol id="h-wait" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="none" stroke="var(--mute)" stroke-width="4" stroke-dasharray="8 8"/><text x="50" y="69" text-anchor="middle" class="q">?</text></symbol>
+ <symbol id="h-ready" viewBox="0 0 100 100"><g class="hs"><rect x="22" y="36" width="58" height="48" rx="18"/><circle cx="33" cy="38" r="11"/><circle cx="51" cy="34" r="11"/><circle cx="69" cy="38" r="11"/></g><circle cx="80" cy="22" r="13" fill="var(--ok)"/><path d="M73 22l5 5 9-10" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/></symbol>
+</svg>
+
+<div class="band">
+ <div class="top">
+  <h1>遠端雙人猜拳</h1>
+  <div class="row">
+   <span class="pill"><span class="dot" id="dot"></span><span id="conn">未連線</span></span>
+   <span class="pill hidden" id="codePill">房號 <b id="codeTxt"></b></span>
+   <button class="btn hidden" id="copyBtn">複製邀請</button>
+   <button class="btn hidden" id="leaveBtn">離開</button>
+  </div>
+ </div>
+
+ <section id="lobby" class="card">
+  <div><label for="nameIn">你的暱稱</label><input id="nameIn" maxlength="16" placeholder="例如：阿鴻"></div>
+  <button class="btn pri" id="createBtn">建立新房間</button>
+  <div class="or">或輸入朋友給你的房號</div>
+  <div class="row"><input id="codeIn" maxlength="8" placeholder="房號，例如 k7qd0" autocapitalize="off" autocomplete="off"><button class="btn" id="joinBtn">加入</button></div>
+  <p class="note" id="lobbyNote">兩台電腦或手機各開這個網頁，一人建房、一人輸入房號就能對戰。出拳會先加密送出，雙方都出完才揭曉。</p>
+  <button class="btn" id="soloBtn">先跟電腦練習</button>
+ </section>
+
+ <section id="game" class="hidden">
+  <div id="arena">
+   <div class="side card me"><span class="tag">你</span><div class="who" id="meName"></div><div class="hand" id="meHand"></div><div class="status" id="meStat"></div><div class="score" id="meScore">0</div></div>
+   <div class="vs"><span>VS</span></div>
+   <div class="side card op"><span class="tag">對手</span><div class="who" id="opName"></div><div class="hand" id="opHand"></div><div class="status" id="opStat"></div><div class="score" id="opScore">0</div></div>
+  </div>
+  <p id="result" aria-live="polite"></p>
+  <div id="picks">
+   <button class="btn pick" data-c="rock"><svg><use href="#h-rock"/></svg>石頭</button>
+   <button class="btn pick" data-c="scissors"><svg><use href="#h-scissors"/></svg>剪刀</button>
+   <button class="btn pick" data-c="paper"><svg><use href="#h-paper"/></svg>布</button>
+  </div>
+  <button class="btn pri hidden" id="next">下一局</button>
+  <div class="meta">
+   <div class="card"><h2>對戰紀錄</h2><ol id="hist"></ol><p class="note" id="histEmpty">還沒有紀錄。</p></div>
+   <div class="card"><h2>怎麼邀請朋友</h2><p class="note" id="howto">把這個 HTML 檔傳給朋友（或放上網路給他網址），他打開後輸入房號 <b id="codeTxt2"></b> 就能加入。兩邊都要有網路。</p></div>
+  </div>
+ </section>
+</div>
+
+<script>
+{
+const T={rock:'石頭',scissors:'剪刀',paper:'布'};
+const BEAT={rock:'scissors',scissors:'paper',paper:'rock'};
+const RES={w:'你贏了！',l:'你輸了',d:'平手'};
+const BROKERS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081/mqtt'];
+const TOPIC='hg-rps-v2/';
+const $=id=>document.getElementById(id);
+const icon=k=>`<svg viewBox="0 0 100 100"><use href="#h-${k}"/></svg>`;
+const rnd=(n,a='abcdefghjkmnpqrstuvwxyz23456789')=>{const b=new Uint32Array(n);crypto.getRandomValues(b);return [...b].map(x=>a[x%a.length]).join('')};
+const store={get(k){try{return localStorage.getItem(k)||''}catch(e){return ''}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+async function H(s,kind){
+ if(kind!=='f'){try{const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return 's'+[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,40)}catch(e){if(kind==='s')return null}}
+ let a=0x811c9dc5,b=0x9e3779b1;for(const ch of s){const c=ch.codePointAt(0);a=Math.imul(a^c,16777619);b=Math.imul(b^c,2246822519)}
+ return 'f'+(a>>>0).toString(16)+(b>>>0).toString(16);
+}
+
+const ME=rnd(10);
+let client=null,code='',mode='',hb=null,linked=false;
+let opId=null,opName='',opSeen=0;
+let r=1,mine={},oc={},orv={},oppRound=1,hist=[],seen=new Set(),last=null;
+$('nameIn').value=store.get('rps-name');
+const myName=()=>($('nameIn').value.trim()||'玩家').slice(0,16);
+const opOnline=()=>!!opId&&Date.now()-opSeen<9000;
+function setConn(on,txt){$('dot').classList.toggle('on',on);$('conn').textContent=txt}
+setConn(false,'尚未進房');
+
+function resetGame(){r=1;mine={};oc={};orv={};oppRound=1;hist=[];seen=new Set();last=null}
+
+// 送出「我的完整狀態」：對方晚進來或漏訊息也能補上
+function pub(){
+ if(!client||!linked)return;
+ const m=mine[r];
+ const msg={f:ME,n:myName(),r,c:m&&m.c||null,x:m&&m.revealed?{h:m.h,s:m.s}:null,to:opId};
+ try{client.publish(TOPIC+code,JSON.stringify(msg))}catch(e){}
+}
+
+async function pick(c){
+ if(mine[r]||last)return;
+ if(mode==='solo'){mine[r]={h:c};record(r,c,['rock','scissors','paper'][Math.floor(Math.random()*3)]);render();return}
+ const round=r,salt=rnd(16);
+ mine[round]={h:c,s:salt,c:null,revealed:false};render();
+ mine[round].c=await H(salt+':'+c);
+ pub();step();
+}
+function record(round,me,op){
+ if(seen.has(round))return;seen.add(round);
+ last={r:round,me,op,res:BEAT[me]===op?'w':me===op?'d':'l'};hist.unshift(last);
+}
+async function step(){
+ const m=mine[r];
+ if(m&&m.c&&oc[r]&&!m.revealed){m.revealed=true;pub()}
+ const x=orv[r];
+ if(m&&m.revealed&&x&&!seen.has(r)){
+  const round=r,ok=(await H(x.s+':'+x.h,String(oc[round])[0]))===oc[round];
+  if(!seen.has(round)){if(ok)record(round,m.h,x.h);else{seen.add(round);last={r:round,me:m.h,op:null,res:'bad'}}}
+ }
+ render();
+}
+function onMsg(raw){
+ let d;try{d=JSON.parse(raw)}catch(e){return}
+ if(!d||typeof d!=='object'||typeof d.f!=='string'||d.f===ME)return;
+ // 只認一位對手；舊對手離線超過 9 秒才換人
+ if(d.f!==opId){
+  if(opOnline())return;
+  if(d.to&&d.to!==ME)return; // 這人已經有對手了
+  const had=!!opId;opId=d.f;
+  if(had||hist.length){resetGame()}
+ }
+ const first=Date.now()-opSeen>9000;
+ opSeen=Date.now();
+ if(typeof d.n==='string')opName=d.n.slice(0,16);
+ const round=Number.isInteger(d.r)&&d.r>0&&d.r<100000?d.r:1;
+ oppRound=round;
+ if(typeof d.c==='string'&&!oc[round])oc[round]=d.c.slice(0,80);
+ if(d.x&&T[d.x.h]&&typeof d.x.s==='string'&&!orv[round])orv[round]={h:d.x.h,s:d.x.s.slice(0,40)};
+ if(round>r&&!mine[r]){r=round;last=null}
+ if(first)pub();
+ step();
+}
+
+function connect(idx,onOk,onFail){
+ if(typeof mqtt==='undefined'){onFail('連線元件載入失敗，請確認有網路後重新整理。');return}
+ let done=false;
+ const c=mqtt.connect(BROKERS[idx],{clientId:'rps_'+ME+'_'+rnd(4),clean:true,connectTimeout:8000,reconnectPeriod:3000,keepalive:30});
+ const to=setTimeout(()=>{if(!done){done=true;try{c.end(true)}catch(e){}onFail()}},9000);
+ c.on('connect',()=>{
+  if(done){if(client!==c)return;linked=true;c.subscribe(TOPIC+code,{qos:0});setConn(true,opOnline()?'已連線':'等待對手…');pub();return}
+  done=true;clearTimeout(to);onOk(c);
+ });
+ c.on('offline',()=>{if(client===c){linked=false;setConn(false,'網路斷線，重連中…')}});
+ c.on('error',()=>{});
+}
+function start(c){
+ client=c;linked=true;
+ c.subscribe(TOPIC+code,{qos:0},()=>pub());
+ c.on('message',(t,p)=>{if(t===TOPIC+code)onMsg(p.toString())});
+ clearInterval(hb);hb=setInterval(()=>{pub();render()},2500);
+ render();
+}
+function enter(c,brokerIdx,isHost){
+ store.set('rps-name',myName());
+ mode=isHost?'host':'guest';code=c;resetGame();opId=null;opName='';opSeen=0;
+ setConn(false,'連線中…');render();
+ connect(brokerIdx,start,msg=>{
+  if(isHost&&!msg&&brokerIdx+1<BROKERS.length){ // 換下一台伺服器並換房號
+   enter(rnd(4)+(brokerIdx+1),brokerIdx+1,true);return}
+  leave();$('lobbyNote').textContent=msg||'連不上中繼伺服器。請換個網路（例如手機熱點）再試。';
+ });
+}
+function host(){enter(rnd(4)+'0',0,true)}
+function join(raw){
+ const c=String(raw||'').toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,8);
+ if(c.length<2){$('lobbyNote').textContent='請輸入房號。';return}
+ const idx=+c.slice(-1);
+ enter(c,Number.isInteger(idx)&&idx<BROKERS.length?idx:0,false);
+}
+function leave(){
+ clearInterval(hb);try{client&&client.end(true)}catch(e){}
+ client=null;linked=false;mode='';code='';opId=null;resetGame();
+ setConn(false,'尚未進房');render();blockedCheck();
+}
+
+let lastSig='';
+function render(){
+ const inGame=!!mode,on=mode!=='solo'&&opOnline();
+ $('lobby').classList.toggle('hidden',inGame);$('game').classList.toggle('hidden',!inGame);
+ $('codePill').classList.toggle('hidden',!code);$('copyBtn').classList.toggle('hidden',!code);
+ $('leaveBtn').classList.toggle('hidden',!inGame);
+ $('codeTxt').textContent=code;$('codeTxt2').textContent=code;
+ $('howto').parentElement.classList.toggle('hidden',mode==='solo');
+ if(!inGame)return;
+ if(mode!=='solo'&&linked)setConn(true,on?'已連線':opId?'對手斷線，等待中…':'等待對手加入…');
+ const s={w:0,l:0,d:0};hist.forEach(h=>s[h.res]++);
+ let L={hand:'wait',stat:''},Rt={hand:'wait',stat:''},res='',cls='',canPick=false,showNext=false;
+ const done=last&&last.r===r;
+ $('opName').textContent=mode==='solo'?'電腦':opId?(opName||'對手'):'等待對手加入…';
+ if(done){
+  L.hand=last.me;showNext=true;
+  if(last.op){Rt.hand=last.op;res=RES[last.res];cls=last.res}else res='對手的出拳驗證失敗，這局不算';
+  if(mode!=='solo'&&oppRound>r)Rt.stat='已準備下一局';
+ }else{
+  canPick=!mine[r]&&(mode==='solo'||!!opId);
+  if(mine[r]){L.hand=mine[r].h;L.stat=oc[r]?'揭曉中…':'已出拳，等對手'}
+  else L.stat=(mode==='solo'||opId)?'選一個出拳':'等對手加入';
+  if(mode==='solo')Rt.stat='等你出拳';
+  else if(opId){Rt.hand=oc[r]?'ready':'wait';Rt.stat=!on?'斷線中…':oc[r]?'已出拳':oppRound<r?'還在看上一局':'思考中…'}
+  else Rt.stat='把房號給朋友';
+ }
+ $('meName').textContent=myName();
+ $('meStat').textContent=L.stat;$('opStat').textContent=Rt.stat;
+ $('meScore').textContent=s.w;$('opScore').textContent=s.l;
+ for(const [id,h] of [['meHand',L.hand],['opHand',Rt.hand]]){const el=$(id);if(el.dataset.h!==h){el.innerHTML=icon(h);el.dataset.h=h;el.classList.remove('pop');if(T[h]){void el.offsetWidth;el.classList.add('pop')}}}
+ $('result').textContent=res;$('result').className=cls;
+ document.querySelectorAll('.pick').forEach(b=>{b.disabled=!canPick;b.classList.toggle('sel',!!mine[r]&&b.dataset.c===mine[r].h)});
+ $('next').classList.toggle('hidden',!showNext);
+ const sig=hist.length+':'+(last&&last.r);
+ if(sig!==lastSig){lastSig=sig;
+  $('hist').innerHTML=hist.map(h=>`<li class="${h.res}">${T[h.me]} vs ${T[h.op]}：${RES[h.res]}</li>`).reverse().join('');}
+ $('histEmpty').classList.toggle('hidden',hist.length>0);
+}
+
+$('createBtn').onclick=()=>host();
+$('joinBtn').onclick=()=>join($('codeIn').value);
+$('codeIn').onkeydown=e=>{if(e.key==='Enter')join($('codeIn').value)};
+$('soloBtn').onclick=()=>{store.set('rps-name',myName());mode='solo';code='';resetGame();render()};
+$('leaveBtn').onclick=leave;
+$('next').onclick=()=>{r++;last=null;pub();step()};
+document.querySelectorAll('.pick').forEach(b=>b.onclick=()=>pick(b.dataset.c));
+$('copyBtn').onclick=async()=>{
+ const url=/^https?:/.test(location.protocol)?location.href.split('#')[0]+'#'+code:'';
+ const msg=url?`來猜拳！點這裡直接進房：${url}`:`來猜拳！打開我傳的 HTML 檔，輸入房號 ${code}`;
+ try{await navigator.clipboard.writeText(msg);$('copyBtn').textContent='已複製'}catch(e){$('copyBtn').textContent='房號：'+code}
+ setTimeout(()=>$('copyBtn').textContent='複製邀請',1500);
+};
+window.addEventListener('beforeunload',()=>{try{client&&client.end(true)}catch(e){}});
+
+function blockedCheck(){
+ if(typeof mqtt==='undefined'){
+  $('lobbyNote').textContent='⚠ 這個視窗擋住了對外連線（例如在 Claude 或 LINE 裡的預覽）。請把檔案下載下來，用 Chrome、Edge 或 Safari 打開；或用你放到網路上的網址打開。只想試玩可以先跟電腦練習。';
+  $('lobbyNote').style.color='var(--me)';$('lobbyNote').style.fontWeight='700';
+  $('createBtn').disabled=true;$('joinBtn').disabled=true;setConn(false,'無法連線');
+ }
+}
+render();blockedCheck();
+const hc=(location.hash||'').slice(1).toLowerCase().replace(/[^a-z0-9]/g,'');
+if(hc&&typeof mqtt!=='undefined'){$('codeIn').value=hc;if(store.get('rps-name'))join(hc);else $('lobbyNote').textContent='輸入暱稱後按「加入」就能進入房間 '+hc+'。'}
+}
+</script>
+</body>
+</html>
